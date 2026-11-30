@@ -9,7 +9,7 @@
  * - no core edits
  *
  * @package VonSEO
- * @version 1.1.6
+ * @version 1.1.7
  */
 
 if(!defined('IN_MYBB'))
@@ -39,6 +39,15 @@ if(is_object($plugins))
     $plugins->add_hook('showthread_start', 'vonseo_keyword_redirect_current');
     $plugins->add_hook('multipage', 'vonseo_keyword_multipage');
     $plugins->add_hook('misc_start', 'vonseo_misc_router', 5);
+    $plugins->add_hook('archive_start', 'vonseo_archive_canonical');
+    // The archive checks Board Closed / force-login before any plugin hook and
+    // answers with 200 + "index,follow"; fix the status just before output.
+    // PHP keeps one header callback per request, so another plugin registering
+    // its own archive callback later would replace this one.
+    if(defined('IN_ARCHIVE') && function_exists('header_register_callback'))
+    {
+        header_register_callback('vonseo_archive_status_callback');
+    }
     $plugins->add_hook('datahandler_post_insert_thread_end', 'vonseo_indexnow_new_thread');
     $plugins->add_hook('datahandler_post_insert_post_end', 'vonseo_indexnow_new_post');
     $plugins->add_hook('datahandler_post_update_end', 'vonseo_indexnow_update_post');
@@ -1293,9 +1302,116 @@ function vonseo_request_start()
 }
 
 /**
- * @param string $message
+ * Archive page types that get a canonical. Announcements are left as MyBB
+ * outputs them.
+ *
+ * @param mixed $action The archive's resolved $action.
+ * @return string 'index', 'thread', 'forum' or ''.
+ */
+function vonseo_archive_canonical_type($action)
+{
+    return in_array($action, array('index', 'thread', 'forum'), true) ? $action : '';
+}
+
+/**
+ * Canonical URL for an archive page, or '' when the full page is not
+ * guest-visible or indexable (the caller then sends noindex instead).
+ *
+ * @param string $type 'index', 'thread' or 'forum'
+ * @param int $id
+ * @param int $page
  * @return string
  */
+function vonseo_archive_canonical_target($type, $id, $page)
+{
+    vonseo_require_core();
+    $url = new VonSEO_Url();
+    $canonical = '';
+    if($type === 'index')
+    {
+        $canonical = VonSEO_Utils::guestCanAccessBoard() ? $url->home() : '';
+    }
+    elseif($type === 'thread' || $type === 'forum')
+    {
+        $context = new VonSEO_Context($url);
+        $context->resolveEntity($type, (int)$id, max(1, (int)$page));
+        $canonical = $context->indexable ? (string)$context->canonical : '';
+    }
+    // Never let a value break out of the Link header.
+    return $canonical !== '' && !preg_match('/[\x00-\x20<>"]/', $canonical) ? $canonical : '';
+}
+
+/**
+ * MyBB's lite archive repeats every public thread and forum with its own
+ * "index,follow" meta and no canonical. Point each archive page at the full
+ * page with an HTTP Link header (the archive has no head hook), or mark it
+ * noindex when that page is not guest-visible.
+ *
+ * Runs on archive_start: archive/global.php has already resolved $action,
+ * $id and $page, and nothing has been printed yet. The later thread/forum
+ * hooks run after archive_header() has echoed the page head, so headers
+ * would already be sent when output buffering is off.
+ *
+ * @return void
+ */
+function vonseo_archive_canonical()
+{
+    global $mybb, $action, $id, $page;
+
+    if(empty($mybb->settings['vonseo_enabled']) || headers_sent())
+    {
+        return;
+    }
+    $type = vonseo_archive_canonical_type($action);
+    if($type === '')
+    {
+        return;
+    }
+
+    $canonical = vonseo_archive_canonical_target($type, (int)$id, (int)$page);
+    if($canonical !== '')
+    {
+        header('Link: <'.$canonical.'>; rel="canonical"', false);
+    }
+    else
+    {
+        header('X-Robots-Tag: noindex, follow', true);
+    }
+}
+
+/**
+ * Runs once, just before the archive sends its first byte. MyBB's archive
+ * shows the closed-board and force-login notices with HTTP 200; give crawlers
+ * the same statuses as the main board (503 + Retry-After, or 403 + noindex).
+ *
+ * @return void
+ */
+function vonseo_archive_status_callback()
+{
+    global $mybb;
+
+    if(!is_object($mybb) || empty($mybb->settings['vonseo_enabled']))
+    {
+        return;
+    }
+    vonseo_require_core();
+    if(VonSEO_Errors::isBoardClosedForViewer())
+    {
+        http_response_code(503);
+        header('Retry-After: '.(int)VonSEO_Errors::BOARD_CLOSED_RETRY_AFTER, true);
+        header('Cache-Control: no-store', true);
+        header_remove('Link');
+        return;
+    }
+    if(!empty($mybb->settings['forcelogin']) && (int)$mybb->settings['forcelogin'] === 1 &&
+       is_array($mybb->user) && empty($mybb->user['uid']))
+    {
+        http_response_code(403);
+        header('X-Robots-Tag: noindex, follow', true);
+        header_remove('Link');
+    }
+}
+
 function vonseo_error_hook($message)
 {
     global $mybb;

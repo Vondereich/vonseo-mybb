@@ -12,6 +12,8 @@ class VonSEO_Errors
     const RETENTION_INTERVAL = 3600;
     /** Rows removed per task run; small batches keep InnoDB lock windows short. */
     const RETENTION_BATCH = 1000;
+    /** Retry-After seconds sent with 503 while MyBB's Board Closed setting is on. */
+    const BOARD_CLOSED_RETRY_AFTER = 3600;
 
     /**
      * @param mixed $message
@@ -21,11 +23,61 @@ class VonSEO_Errors
     {
         $GLOBALS['vonseo_error_seen'] = true;
         $GLOBALS['vonseo_error_message'] = is_string($message) ? $message : '';
-        if(self::isMissingEntityMessage($message))
+        if(self::isBoardClosedForViewer() && self::isBoardClosedMessage($message))
+        {
+            // MyBB answers its closed-board notice with 200. Tell crawlers the
+            // outage is temporary instead, so a closure does not deindex pages.
+            $GLOBALS['vonseo_board_closed'] = true;
+            $GLOBALS['vonseo_forced_status'] = 503;
+        }
+        elseif(self::isMissingEntityMessage($message))
         {
             $GLOBALS['vonseo_missing_error_seen'] = true;
         }
         return $message;
+    }
+
+    /**
+     * True when MyBB's Board Closed setting is on and the current visitor's
+     * group may not view a closed board: the same test global.php uses before
+     * it shows the closed-board notice through error().
+     *
+     * @return bool
+     */
+    public static function isBoardClosedForViewer()
+    {
+        global $mybb;
+
+        if(!is_object($mybb) || !isset($mybb->settings['boardclosed']) || (int)$mybb->settings['boardclosed'] !== 1)
+        {
+            return false;
+        }
+        return !is_array($mybb->usergroup) || !isset($mybb->usergroup['canviewboardclosed'])
+            || (int)$mybb->usergroup['canviewboardclosed'] !== 1;
+    }
+
+    /**
+     * global.php appends the closed reason to $lang->error_boardclosed and
+     * passes exactly that string to error(). Other errors that MyBB still
+     * shows on a closed board (contact form, logout key, banned IP, ...) keep
+     * their own status.
+     *
+     * @param mixed $message
+     * @return bool
+     */
+    public static function isBoardClosedMessage($message)
+    {
+        global $lang;
+
+        return is_string($message) && $message !== '' && is_object($lang)
+            && isset($lang->error_boardclosed) && is_string($lang->error_boardclosed)
+            && $message === $lang->error_boardclosed;
+    }
+
+    /** @return bool */
+    public static function isBoardClosedResponse()
+    {
+        return !empty($GLOBALS['vonseo_board_closed']);
     }
 
     public static function markNoPermission()
@@ -60,6 +112,18 @@ class VonSEO_Errors
             {
                 $status = $current;
             }
+        }
+
+        if($status === 503 && self::isBoardClosedResponse())
+        {
+            // A temporary outage: no noindex, so crawlers keep the indexed pages.
+            if(!headers_sent())
+            {
+                http_response_code(503);
+                header('Retry-After: '.(int)self::BOARD_CLOSED_RETRY_AFTER, true);
+                header('Cache-Control: no-store', true);
+            }
+            return $status;
         }
 
         if($status >= 400)

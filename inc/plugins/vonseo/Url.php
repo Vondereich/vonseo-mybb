@@ -376,7 +376,11 @@ class VonSEO_Url
         {
             $title = self::asciiLatin($title);
         }
-        $title = function_exists('mb_strtolower') ? mb_strtolower($title, 'UTF-8') : strtolower($title);
+        // Without mbstring, lowercase ASCII only: before PHP 8 strtolower()
+        // follows the server locale (e.g. Windows-1252) and corrupts UTF-8
+        // bytes, which dropped letters ("café" -> "caf", Cyrillic -> "item").
+        $title = function_exists('mb_strtolower') ? mb_strtolower($title, 'UTF-8')
+            : strtr($title, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
         // Emoji presentation selectors and the keycap mark are marks too, but
         // invisible in a URL ("I ❤️ PHP", "1️⃣"); marks that do not follow a
         // letter (after a space or emoji) have nothing to attach to.

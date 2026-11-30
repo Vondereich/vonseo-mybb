@@ -44,7 +44,9 @@ class VonSEO_Core
         // Preserve MyBB's error title and inject only a crawler directive.
         if($status >= 400 || VonSEO_Errors::isErrorResponse())
         {
-            $payload = '<meta name="robots" content="noindex,follow" />';
+            // A closed board is a temporary 503: no noindex (crawlers ignore 5xx
+            // content anyway, and a noindex could outlive the closure).
+            $payload = VonSEO_Errors::isBoardClosedResponse() ? '' : '<meta name="robots" content="noindex,follow" />';
             $marker = "\n<!-- VonSEO error guard -->\n".$payload."\n<!-- /VonSEO -->\n";
             return VonSEO_Html::editHead($html, function($tag, $original) use ($meta, $replaceOwned) {
                 return $replaceOwned && $meta->ownsTag($tag) ? '' : $original;

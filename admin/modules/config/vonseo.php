@@ -15,6 +15,8 @@ else
     require_once MYBB_ROOT.'inc/plugins/vonseo/Redirects.php';
     require_once MYBB_ROOT.'inc/plugins/vonseo/Errors.php';
 }
+// The Overview's crawler-file check needs this even when the core loader is absent.
+require_once MYBB_ROOT.'inc/plugins/vonseo/Robots.php';
 
 /** @var Page $page */
 /** @var MyBB $mybb */
@@ -1502,6 +1504,82 @@ if($engineEnabled && !empty($mybb->settings['vonseo_robots_enabled']) && $boardP
         .'This board is installed in <code>'.htmlspecialchars_uni($boardPath).'</code>. Crawlers use the host-root <code>/robots.txt</code>, not <code>'.htmlspecialchars_uni($boardPath).'/robots.txt</code>. '
         .'This is a setup reminder, not a detected error: VonSEO has not requested that URL. If it already serves the correct rules and forum sitemap, keep your working configuration. '
         .'Otherwise follow README.md, Case B, and preserve any parent site robots owner.</div>';
+}
+
+// A real sitemap.xml / robots.txt file may be served instead of VonSEO's
+// output, depending on the server's rewrite rules (VonSEO's own aliases in
+// extras/ rewrite even when such a file exists). The ACP cannot see the
+// rules, so it reports the file and asks for the URL to be checked.
+// Filesystem check only; nothing is changed.
+if($engineEnabled)
+{
+    $crawlerFiles = VonSEO_Robots::crawlerFiles(MYBB_ROOT, isset($_SERVER['DOCUMENT_ROOT']) ? (string)$_SERVER['DOCUMENT_ROOT'] : '', $boardPath);
+    $boardOrigin = is_array($bburlParts) && !empty($bburlParts['scheme']) && !empty($bburlParts['host'])
+        ? $bburlParts['scheme'].'://'.$bburlParts['host'].(!empty($bburlParts['port']) ? ':'.(int)$bburlParts['port'] : '') : '';
+    $vonseoSitemapUrl = $bburl.'/misc.php?action=vonseo_sitemap';
+    $crawlerWarnings = array();
+    $crawlerInfo = array();
+    foreach($crawlerFiles as $crawlerFile)
+    {
+        $publicUrl = ($crawlerFile['location'] === 'host' ? $boardOrigin : $bburl).'/'.$crawlerFile['file'];
+        $where = 'A real '.$crawlerFile['file'].' file exists at '.$crawlerFile['path'].'.';
+        if($crawlerFile['file'] === 'sitemap.xml')
+        {
+            $crawlerWarnings[] = $where.' Unless a server rule sends '.$publicUrl.' to VonSEO first (the sitemap alias from extras/ does), the web server serves this file there instead of VonSEO\'s sitemap. Open '.$publicUrl.': if it does not show the VonSEO sitemap index and this is an old or generated sitemap, back it up, then rename or remove it (add the sitemap alias from extras/ if the URL then returns 404). If it already shows the VonSEO sitemap index, the file is unused; remove it to clear this warning. You can also submit '.$vonseoSitemapUrl.' to search engines directly.';
+            continue;
+        }
+        if(empty($crawlerFile['crawled']))
+        {
+            $crawlerInfo[] = $where.' Crawlers read robots.txt only at the host root, so this copy has no effect on them.';
+            continue;
+        }
+        $parentOwned = $crawlerFile['location'] === 'host';
+        $where .= $parentOwned
+            ? ' It is most likely the site\'s robots.txt for '.$publicUrl.', so VonSEO\'s rules belong in it (open that URL to check which one crawlers get; the optional host-root rewrite from extras/ would serve VonSEO\'s instead).'
+            : ' Unless a server rule sends '.$publicUrl.' to VonSEO first, the web server serves this file there instead of VonSEO\'s robots output; open that URL to check which one crawlers get.';
+        $issues = $crawlerFile['issues'];
+        $problems = array();
+        if(in_array('unreadable', $issues, true))
+        {
+            $problems[] = 'VonSEO could not read it to check its rules.';
+        }
+        if(in_array('blocks_sitemap', $issues, true) || in_array('blocks_indexnow_key', $issues, true))
+        {
+            $problems[] = 'This file\'s User-agent: * rules block VonSEO\'s misc.php endpoints (the sitemap'.(in_array('blocks_indexnow_key', $issues, true) ? ' and the IndexNow key' : '').') for every crawler without its own User-agent group, typically through "Disallow: '.$boardPath.'/misc.php". Remove that rule or add "Allow: '.$boardPath.'/misc.php?action=vonseo_" to the same User-agent: * group.';
+        }
+        if(in_array('no_sitemap_line', $issues, true))
+        {
+            $problems[] = 'This file has no Sitemap line. Add "Sitemap: '.$vonseoSitemapUrl.'".';
+        }
+        if($problems)
+        {
+            $crawlerWarnings[] = $where.' '.implode(' ', $problems).($parentOwned
+                ? ' Keep the parent site\'s other rules (README.md, Case B).'
+                : ' Alternatively back it up and rename it so VonSEO serves robots.txt (copy any rules you still need into the VonSEO Robots Rules setting).');
+        }
+        else
+        {
+            $crawlerInfo[] = $where.' This file lists a Sitemap and does not block VonSEO\'s endpoints, so it can stay; keep its Sitemap line pointing to '.$vonseoSitemapUrl.' or your sitemap alias.';
+        }
+    }
+    if($crawlerWarnings)
+    {
+        echo '<div class="vs-notice is-warning"><strong>Crawler files may override VonSEO</strong><ul>';
+        foreach($crawlerWarnings as $item)
+        {
+            echo '<li>'.htmlspecialchars_uni($item).'</li>';
+        }
+        echo '</ul></div>';
+    }
+    if($crawlerInfo)
+    {
+        echo '<div class="vs-notice"><strong>Existing crawler files</strong><ul>';
+        foreach($crawlerInfo as $item)
+        {
+            echo '<li>'.htmlspecialchars_uni($item).'</li>';
+        }
+        echo '</ul></div>';
+    }
 }
 
 echo '<div class="vs-setup'.($keywordSettingEnabled && $serverHelp['apache'] && $keywordRuleCount < 6 ? ' is-warning' : '').'">';
