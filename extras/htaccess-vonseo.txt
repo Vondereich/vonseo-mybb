@@ -17,11 +17,11 @@
 # instead of adding a competing rewrite. Follow README.md, Case B.
 # Preserve only supported sitemap selectors. Any extra query parameters fall
 # back to the index route and cannot replace the internal action value.
-RewriteCond %{QUERY_STRING} ^type=(forums|threads|announcements|calendars|events)&page=([1-9][0-9]*)$
+RewriteCond %{QUERY_STRING} ^type=(forums|threads|announcements|calendars|events|members|pages)&page=([1-9][0-9]*)$
 RewriteRule ^sitemap\.xml$ misc.php?action=vonseo_sitemap&type=%1&page=%2 [L]
-RewriteCond %{QUERY_STRING} ^page=([1-9][0-9]*)&type=(forums|threads|announcements|calendars|events)$
+RewriteCond %{QUERY_STRING} ^page=([1-9][0-9]*)&type=(forums|threads|announcements|calendars|events|members|pages)$
 RewriteRule ^sitemap\.xml$ misc.php?action=vonseo_sitemap&type=%2&page=%1 [L]
-RewriteCond %{QUERY_STRING} ^type=(forums|threads|announcements|calendars|events)$
+RewriteCond %{QUERY_STRING} ^type=(forums|threads|announcements|calendars|events|members|pages)$
 RewriteRule ^sitemap\.xml$ misc.php?action=vonseo_sitemap&type=%1 [L]
 RewriteRule ^sitemap\.xml$ misc.php?action=vonseo_sitemap [L]
 # Omit this robots alias if an existing file/application owns the same path.

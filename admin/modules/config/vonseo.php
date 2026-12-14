@@ -17,6 +17,7 @@ else
 }
 // The Overview's crawler-file check needs this even when the core loader is absent.
 require_once MYBB_ROOT.'inc/plugins/vonseo/Robots.php';
+require_once MYBB_ROOT.'inc/plugins/vonseo/Sitemap.php';
 
 /** @var Page $page */
 /** @var MyBB $mybb */
@@ -1631,7 +1632,9 @@ $modules = array(
     array('Redirect engine', $engineEnabled && !empty($mybb->settings['vonseo_redirects_enabled']), my_number_format($redirectCount).' rules configured.'),
     array('404 status guard', $engineEnabled && !empty($mybb->settings['vonseo_404_enabled']), 'Returns a 404 status for missing content.'),
     array('404 monitor', $engineEnabled && !empty($mybb->settings['vonseo_404_monitor']), 'Tracks missing paths and aggregate hit counts.'),
-    array('XML sitemap', $engineEnabled && !empty($mybb->settings['vonseo_sitemap_enabled']), 'Lists public forums, threads, announcements, calendars and events.'),
+    array('XML sitemap', $engineEnabled && !empty($mybb->settings['vonseo_sitemap_enabled']), 'Lists public forums, threads, announcements, calendars and events'
+        .(VonSEO_Sitemap::profilesIndexable() ? ', member profiles (members with posts)' : '')
+        .(trim((string)VonSEO_Utils::setting('vonseo_sitemap_pages', '')) !== '' ? ' and your additional pages' : '').'.'),
     array('Robots output', $engineEnabled && !empty($mybb->settings['vonseo_robots_enabled']), 'Provides dynamic crawler directives.'),
     array('Keyword URLs', $keywordUrlsActive, $keywordUrlsActive
         ? 'Public forum/thread links use keyword paths. Verify direct visits on this server.'
@@ -1647,6 +1650,25 @@ foreach($modules as $module)
     $health->construct_cell('<strong>'.htmlspecialchars_uni($module[0]).'</strong>');
     $health->construct_cell('<span class="vs-status '.($module[1] ? 'is-on' : 'is-off').'">'.($module[1] ? 'Enabled' : 'Disabled').'</span>', array('class' => 'align_center'));
     $health->construct_cell(htmlspecialchars_uni($module[2]));
+    $health->construct_row();
+}
+$additionalSitemapRaw = (string)VonSEO_Utils::setting('vonseo_sitemap_pages', '');
+if(trim($additionalSitemapRaw) !== '')
+{
+    $additionalSitemap = VonSEO_Sitemap::additionalPages(new VonSEO_Url(), $additionalSitemapRaw);
+    $ignoredPages = $additionalSitemap['ignored'];
+    $health->construct_cell('<strong>Additional sitemap pages</strong>');
+    $health->construct_cell('<span class="vs-status '.($ignoredPages ? 'is-warn' : 'is-on').'">'.my_number_format(count($additionalSitemap['urls'])).' listed</span>', array('class' => 'align_center'));
+    $detail = 'Listed in the sitemap as type=pages. VonSEO does not fetch or check these pages.';
+    if($ignoredPages)
+    {
+        $shown = array_slice($ignoredPages, 0, 5);
+        $detail .= ' '.my_number_format(count($ignoredPages)).' line(s) ignored (not a valid URL on the board address, or past the 1000-page limit): '
+            .implode(', ', array_map(function($line) {
+                return '"'.(strlen($line) > 100 && preg_match('/^.{100}/us', $line, $cut) ? $cut[0].'...' : $line).'"';
+            }, $shown)).(count($ignoredPages) > 5 ? ', ...' : '').'.';
+    }
+    $health->construct_cell(htmlspecialchars_uni($detail));
     $health->construct_row();
 }
 $health->construct_cell('<strong>MyBB URL format</strong>');

@@ -6,7 +6,7 @@ if(!defined('IN_MYBB'))
 
 if(!defined('VONSEO_VERSION'))
 {
-    define('VONSEO_VERSION', '1.1.7');
+    define('VONSEO_VERSION', '1.1.8');
 }
 
 class VonSEO_Utils
@@ -134,6 +134,33 @@ class VonSEO_Utils
         }
 
         return (int)self::setting('boardclosed', 0) !== 1 || self::guestGroupPermission('canviewboardclosed');
+    }
+
+    /**
+     * Primary user groups whose profiles are never listed in the sitemap or
+     * indexed: banned groups (usergroups.isbannedgroup) and MyBB's Awaiting
+     * Activation group (5).
+     *
+     * @return int[]
+     */
+    public static function unlistedProfileGroups()
+    {
+        global $cache;
+
+        $excluded = array(5 => 5);
+        $groups = is_object($cache) && method_exists($cache, 'read') ? $cache->read('usergroups') : false;
+        if(is_array($groups))
+        {
+            foreach($groups as $gid => $group)
+            {
+                if(is_array($group) && !empty($group['isbannedgroup']))
+                {
+                    $excluded[(int)$gid] = (int)$gid;
+                }
+            }
+        }
+        ksort($excluded);
+        return array_values($excluded);
     }
 
     /** Shared profile/author baseline. Missing profile cache stays fail-closed. @return bool */

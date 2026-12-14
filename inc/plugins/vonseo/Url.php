@@ -108,6 +108,79 @@ class VonSEO_Url
     }
 
     /**
+     * Validate one administrator-listed sitemap page: an absolute http(s)
+     * URL or a board-relative path that resolves to this board's origin and
+     * lies at or below the board path (sitemaps may only list URLs below their
+     * own location). No fragment, credentials, control characters, backslashes,
+     * HTML entities, characters that must be percent-encoded, explicit port
+     * other than the board's, or "."/".." path segments. Never fetched.
+     *
+     * @param string $value
+     * @return string Absolute URL, or '' when rejected.
+     */
+    public function sitemapPage($value)
+    {
+        $value = trim((string)$value);
+        if($value === '' || strlen($value) > 2048 || strpos($value, '#') !== false ||
+           preg_match('/[\x00-\x20\x7f\\\\<>"{}|^`]/', $value) || preg_match('/%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)/i', $value) ||
+           html_entity_decode($value, ENT_QUOTES, 'UTF-8') !== $value || self::hasDotSegment($value))
+        {
+            return '';
+        }
+        $parts = @parse_url($value);
+        if(!is_array($parts) || isset($parts['user']) || isset($parts['pass']) ||
+           (isset($parts['scheme']) && !in_array(strtolower($parts['scheme']), array('http', 'https'), true)) ||
+           (!isset($parts['host']) && preg_match('~^[a-z][a-z0-9+.-]*:~i', ltrim($value, '/'))) ||
+           (!isset($parts['scheme']) && preg_match('~^[^/?]*:~', $value)) ||
+           strpos($value, '//') === 0)
+        {
+            return '';
+        }
+        $resolved = $this->absolute($value);
+        $target = @parse_url($resolved);
+        $board = @parse_url($this->baseUrl);
+        if(!is_array($target) || !is_array($board) || empty($target['host']) || empty($board['host']) ||
+           filter_var($resolved, FILTER_VALIDATE_URL) === false ||
+           strtolower($target['scheme']) !== strtolower($board['scheme']) ||
+           strcasecmp($target['host'], $board['host']) !== 0 ||
+           isset($target['port']) !== isset($board['port']) ||
+           (isset($target['port']) && (int)$target['port'] !== (int)$board['port']) || self::hasDotSegment($resolved))
+        {
+            return '';
+        }
+        $boardPath = rtrim(isset($board['path']) ? $board['path'] : '', '/');
+        $path = isset($target['path']) ? $target['path'] : '/';
+        if($boardPath !== '' && $path !== $boardPath && strpos($path, $boardPath.'/') !== 0)
+        {
+            return '';
+        }
+        // Keep the trailing slash of the board root and of folder URLs
+        // ("/forum/", "pages/"): without it the server answers with a redirect.
+        $rawPath = explode('?', $value, 2);
+        $queryAt = strpos($resolved, '?');
+        $resolvedBase = $queryAt === false ? $resolved : substr($resolved, 0, $queryAt);
+        if((substr($rawPath[0], -1) === '/' || $path === $boardPath || $path === '/') && substr($resolvedBase, -1) !== '/')
+        {
+            $resolved = $resolvedBase.'/'.($queryAt === false ? '' : substr($resolved, $queryAt));
+        }
+        return $resolved;
+    }
+
+    /**
+     * True when the path part of a URL has a "." or ".." segment (plain or
+     * percent-encoded), which crawlers resolve outside the listed folder.
+     *
+     * @param string $url
+     * @return bool
+     */
+    private static function hasDotSegment($url)
+    {
+        $path = preg_replace('~^[a-z][a-z0-9+.-]*://[^/?]*~i', '', (string)$url);
+        $path = explode('?', $path, 2);
+        return preg_match('~(?:^|/)(?:\.|%2e){1,2}(?:/|$)~i', $path[0]) === 1;
+    }
+
+    /**
      * Resolve public image settings without publishing credentials or turning
      * unsupported schemes into broken board-relative paths. Never fetch URLs.
      * Relative paths retain absolute()'s existing board-root semantics.
@@ -475,6 +548,12 @@ class VonSEO_Url
     public function publicProfile($uid)
     {
         if((int)$uid <= 0 || !VonSEO_Utils::setting('vonseo_profile_index', 0) || !VonSEO_Utils::guestCanViewProfiles())
+        {
+            return '';
+        }
+        // Banned and not-yet-activated profiles are noindex: do not point to them.
+        $user = function_exists('get_user') ? get_user((int)$uid) : array();
+        if(!is_array($user) || (isset($user['usergroup']) && in_array((int)$user['usergroup'], VonSEO_Utils::unlistedProfileGroups(), true)))
         {
             return '';
         }

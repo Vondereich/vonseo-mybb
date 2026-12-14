@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.8 - 2026-12-15
+
+Sitemap coverage. Schema remains 6; no migration. One new setting.
+
+- Add a **member profile sitemap** (`type=members`). It is used only when **Index Member Profiles** is on and Guests may view profiles, the same rule as the profile page's own robots tag. It lists members with at least one post, and never banned accounts (any group marked as banned) or accounts awaiting activation. Pages follow fixed user-ID ranges like thread pages, from one cached aggregate query, and `lastmod` is the member's last post. Profile indexing stays off by default, so nothing changes until it is turned on.
+- Profile pages of banned and not-yet-activated accounts are now `noindex`, even with profile indexing on, and Open Graph/schema author links no longer point to them.
+- Add an **Additional Sitemap Pages** setting: one URL or board path per line (for example `misc.php?action=help` or `pages/rules.html`), listed as `type=pages`. Only URLs on the board address (same scheme, host, port and folder) are accepted; lines with other hosts or ports, credentials, fragments, `.`/`..` path segments, HTML entities or characters that must be percent-encoded are ignored, `#` starts a comment, and at most 1000 pages are listed (one sitemap page; other page numbers return 404). VonSEO does not fetch or check these pages. The ACP Overview shows how many are listed and which lines were ignored.
+- Give MyBB's lite archive **announcement** pages the same canonical header as threads and forums: a `Link: rel="canonical"` to the live public announcement, or `noindex` when it is expired, scheduled or not guest-visible.
+- The sitemap index keeps within 50,000 entries: fixed entries first, then the newest thread ranges, then the newest member ranges.
+- The `extras/` Apache and Nginx sitemap aliases accept `type=members` and `type=pages`. Updating them is optional: the sitemap index links the `misc.php` URLs.
+- Add regression tests for member eligibility and paging, additional-page validation, the index limits and archive announcement canonicals.
+
 ## 1.1.7 - 2026-11-27
 
 Crawler status, crawler-file diagnostics and a legacy PHP Unicode slug fix. Schema remains 6; no migration and no new settings. Saved settings and plugin data are retained.

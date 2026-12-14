@@ -329,6 +329,11 @@ class VonSEO_Context
             }
             return $result;
         }
+        if($type === 'announcement')
+        {
+            // Loads the row itself and applies the same public-announcement test.
+            return $this->resolveAnnouncement($id, array(), array());
+        }
         return $this->resolveNoindex('other');
     }
 
@@ -739,6 +744,12 @@ class VonSEO_Context
         }
 
         if(!$profile)
+        {
+            return $this->resolveNoindex('profile');
+        }
+        // Banned and not-yet-activated accounts are never indexed (and never
+        // listed in the member sitemap).
+        if(isset($profile['usergroup']) && in_array((int)$profile['usergroup'], VonSEO_Utils::unlistedProfileGroups(), true))
         {
             return $this->resolveNoindex('profile');
         }
