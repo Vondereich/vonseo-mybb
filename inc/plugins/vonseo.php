@@ -9,7 +9,7 @@
  * - no core edits
  *
  * @package VonSEO
- * @version 1.1.7
+ * @version 1.1.8
  */
 
 if(!defined('IN_MYBB'))
@@ -178,7 +178,7 @@ function vonseo_install()
         array(
             'name'        => 'vonseo_profile_index',
             'title'       => 'Index Member Profiles',
-            'description' => 'Allow public member profile pages to be indexed. Disabled by default.',
+            'description' => 'Allow public member profile pages to be indexed (requires Guests to be able to view profiles). When on, the sitemap also lists members with at least one post; banned and not-yet-activated accounts are never indexed or listed. Disabled by default.',
             'optionscode' => 'onoff',
             'value'       => '0',
             'disporder'   => 9
@@ -202,10 +202,18 @@ function vonseo_install()
         array(
             'name'        => 'vonseo_sitemap_chunk',
             'title'       => 'Sitemap Thread Chunk Size',
-            'description' => 'Threads per sitemap page. VonCMS-style default is 1000. Maximum 50000.',
+            'description' => 'Thread IDs per sitemap page (also used for member pages). VonCMS-style default is 1000. Maximum 50000.',
             'optionscode' => 'numeric',
             'value'       => '1000',
             'disporder'   => 12
+        ),
+        array(
+            'name'        => 'vonseo_sitemap_pages',
+            'title'       => 'Additional Sitemap Pages',
+            'description' => 'Extra public pages to list in the sitemap, one per line: a full URL or a path on this board, for example misc.php?action=help or pages/rules.html. Only URLs on the board address (same scheme, host, port and folder) are listed; lines with other hosts, credentials, fragments or invalid characters are ignored. Lines starting with # are comments. At most 1000 pages. VonSEO does not fetch or check them.',
+            'optionscode' => 'textarea',
+            'value'       => '',
+            'disporder'   => 13
         ),
         array(
             'name'        => 'vonseo_redirects_enabled',
@@ -213,7 +221,7 @@ function vonseo_install()
             'description' => 'Apply VonSEO redirect rules before MyBB renders the requested page.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 13
+            'disporder'   => 14
         ),
         array(
             'name'        => 'vonseo_external_redirects',
@@ -221,7 +229,7 @@ function vonseo_install()
             'description' => 'Allow redirect rules to point to another hostname. Disabled by default for safety.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 14
+            'disporder'   => 15
         ),
         array(
             'name'        => 'vonseo_404_enabled',
@@ -229,7 +237,7 @@ function vonseo_install()
             'description' => 'Convert missing content error pages to real HTTP 404 responses instead of successful 200 responses.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 15
+            'disporder'   => 16
         ),
         array(
             'name'        => 'vonseo_404_message',
@@ -237,7 +245,7 @@ function vonseo_install()
             'description' => 'Plain-text message shown when the optional VonSEO custom 404 endpoint is used. HTML is shown literally; line breaks are kept.',
             'optionscode' => 'textarea',
             'value'       => 'The requested page could not be found.',
-            'disporder'   => 16
+            'disporder'   => 17
         ),
         array(
             'name'        => 'vonseo_404_monitor',
@@ -245,7 +253,7 @@ function vonseo_install()
             'description' => 'Aggregate missing public URLs in the VonSEO Admin CP without storing visitor IP addresses.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 17
+            'disporder'   => 18
         ),
         array(
             'name'        => 'vonseo_404_retention_days',
@@ -254,7 +262,7 @@ function vonseo_install()
             // MyBB clamps numeric settings to min/max when they are saved.
             'optionscode' => "numeric\nmin=0\nmax=3650\nstep=1",
             'value'       => '0',
-            'disporder'   => 18
+            'disporder'   => 19
         ),
         array(
             'name'        => 'vonseo_robots_enabled',
@@ -262,7 +270,7 @@ function vonseo_install()
             'description' => 'Expose crawler rules through misc.php?action=vonseo_robots. An optional rewrite can map /robots.txt to this endpoint.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 19
+            'disporder'   => 20
         ),
         array(
             'name'        => 'vonseo_robots_txt',
@@ -270,7 +278,7 @@ function vonseo_install()
             'description' => 'Rules placed before the Sitemap line. Custom Crawl-delay directives are preserved. Paths are generated for the configured MyBB subfolder on new installations.',
             'optionscode' => 'textarea',
             'value'       => vonseo_default_robots_rules(),
-            'disporder'   => 20
+            'disporder'   => 21
         ),
         array(
             'name'        => 'vonseo_searchbox_schema',
@@ -278,7 +286,7 @@ function vonseo_install()
             'description' => 'Optional WebSite SearchAction JSON-LD. Google retired the Sitelinks Search Box result in 2024; this setting does not restore it.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 21
+            'disporder'   => 22
         ),
         array(
             'name'        => 'vonseo_block_ai_crawlers',
@@ -286,7 +294,7 @@ function vonseo_install()
             'description' => 'Block training and scraper crawlers such as GPTBot, ClaudeBot, Google-Extended, Bytespider and CCBot. This does not block ChatGPT search.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 22
+            'disporder'   => 23
         ),
         array(
             'name'        => 'vonseo_block_ai_search_crawlers',
@@ -294,7 +302,7 @@ function vonseo_install()
             'description' => 'Optionally block OAI-SearchBot and PerplexityBot. Leave off if you want public forum pages eligible for AI search results.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 23
+            'disporder'   => 24
         ),
         array(
             'name'        => 'vonseo_indexnow_enabled',
@@ -302,7 +310,7 @@ function vonseo_install()
             'description' => 'Queue public thread URLs and submit them to participating search engines through a MyBB background task.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 24
+            'disporder'   => 25
         ),
         array(
             'name'        => 'vonseo_indexnow_key',
@@ -310,7 +318,7 @@ function vonseo_install()
             'description' => 'The 32-character hexadecimal key for IndexNow verification. Generated on installation; submissions stop if this setting is cleared.',
             'optionscode' => 'text',
             'value'       => VonSEO_Utils::randomHex(16),
-            'disporder'   => 25
+            'disporder'   => 26
         ),
         array(
             'name'        => 'vonseo_indexnow_auto_ping',
@@ -318,7 +326,7 @@ function vonseo_install()
             'description' => 'Queue thread URLs after creation, reply, or update. Visitor requests do not wait for the external IndexNow service.',
             'optionscode' => 'onoff',
             'value'       => '1',
-            'disporder'   => 26
+            'disporder'   => 27
         ),
         array(
             'name'        => 'vonseo_keyword_urls',
@@ -326,7 +334,7 @@ function vonseo_install()
             'description' => 'Use ID-based keyword URLs for public forum/thread canonical links, navigation, exact post targets, stock thread actions, sitemaps and IndexNow. Requires the matching Apache-style or Nginx keyword rules supplied in extras/. Test direct visits on your board before enabling; filtered/display-mode links remain native.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 27
+            'disporder'   => 28
         ),
         array(
             'name'        => 'vonseo_keyword_ascii_slugs',
@@ -334,7 +342,7 @@ function vonseo_install()
             'description' => 'Write accented Latin letters in keyword URL slugs as plain ASCII, for example "Kâğıt Çiçek" as kagit-cicek and "Straße" as strasse. Other scripts such as Arabic, Cyrillic, Chinese or Thai are kept. Only affects keyword URLs; changing it changes those slugs, and old keyword links redirect (301) to the new ones.',
             'optionscode' => 'onoff',
             'value'       => '0',
-            'disporder'   => 28
+            'disporder'   => 29
         )
     );
 
@@ -1302,22 +1310,21 @@ function vonseo_request_start()
 }
 
 /**
- * Archive page types that get a canonical. Announcements are left as MyBB
- * outputs them.
+ * Archive page types that get a canonical.
  *
  * @param mixed $action The archive's resolved $action.
- * @return string 'index', 'thread', 'forum' or ''.
+ * @return string 'index', 'thread', 'forum', 'announcement' or ''.
  */
 function vonseo_archive_canonical_type($action)
 {
-    return in_array($action, array('index', 'thread', 'forum'), true) ? $action : '';
+    return in_array($action, array('index', 'thread', 'forum', 'announcement'), true) ? $action : '';
 }
 
 /**
  * Canonical URL for an archive page, or '' when the full page is not
  * guest-visible or indexable (the caller then sends noindex instead).
  *
- * @param string $type 'index', 'thread' or 'forum'
+ * @param string $type 'index', 'thread', 'forum' or 'announcement'
  * @param int $id
  * @param int $page
  * @return string
@@ -1331,7 +1338,7 @@ function vonseo_archive_canonical_target($type, $id, $page)
     {
         $canonical = VonSEO_Utils::guestCanAccessBoard() ? $url->home() : '';
     }
-    elseif($type === 'thread' || $type === 'forum')
+    elseif($type === 'thread' || $type === 'forum' || $type === 'announcement')
     {
         $context = new VonSEO_Context($url);
         $context->resolveEntity($type, (int)$id, max(1, (int)$page));

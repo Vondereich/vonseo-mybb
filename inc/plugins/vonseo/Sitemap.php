@@ -11,6 +11,8 @@ class VonSEO_Sitemap
 
     /** sitemaps.org limit for one sitemap index file. */
     const MAX_INDEX_ENTRIES = 50000;
+    /** Additional pages listed from the setting; later lines are ignored. */
+    const MAX_ADDITIONAL_PAGES = 1000;
 
     /**
      * @var VonSEO_Url
@@ -71,6 +73,24 @@ class VonSEO_Sitemap
             return;
         }
 
+        if($type === 'members')
+        {
+            $this->outputMembers(max(1, VonSEO_Utils::intInput('page', 1)));
+            return;
+        }
+
+        if($type === 'pages')
+        {
+            // A single page: any other page number is not part of the sitemap.
+            if(max(1, VonSEO_Utils::intInput('page', 1)) !== 1)
+            {
+                $this->outputUrlset(array(), function($loc) { return array($loc, ''); });
+                return;
+            }
+            $this->outputAdditionalPages();
+            return;
+        }
+
         if($type === 'index' || $type === '')
         {
             $this->outputIndex();
@@ -95,15 +115,24 @@ class VonSEO_Sitemap
         $calendarIds = $this->publicCalendarIds();
         $eventCount = $this->eventCount($this->eventWhere($calendarIds), $calendarIds);
         $eventPages = $eventCount > 0 ? (int)ceil($eventCount / $chunk) : 0;
+        $additionalPages = self::additionalPages($this->url, VonSEO_Utils::setting('vonseo_sitemap_pages', ''));
+        $hasAdditional = !empty($additionalPages['urls']);
+        $memberPages = $this->memberPages();
 
-        // The sitemap protocol allows at most 50,000 index entries. Thread pages
-        // follow thread-ID gaps, so a board with huge ID gaps could overflow it.
-        // Keep the other entries and the NEWEST thread ranges; drop the oldest.
-        $otherEntries = 1 + $announcementPages + (!empty($calendarIds) ? 1 : 0) + $eventPages;
+        // The sitemap protocol allows at most 50,000 index entries. Thread and
+        // member pages follow ID gaps, so a board with huge gaps could overflow
+        // it. Keep the fixed entries, then the NEWEST thread ranges, then the
+        // newest member ranges with what is left.
+        $otherEntries = 1 + $announcementPages + (!empty($calendarIds) ? 1 : 0) + $eventPages + ($hasAdditional ? 1 : 0);
         $threadLimit = max(0, self::MAX_INDEX_ENTRIES - $otherEntries);
         if(count($threadPages) > $threadLimit)
         {
             $threadPages = $threadLimit > 0 ? array_slice($threadPages, -$threadLimit) : array();
+        }
+        $memberLimit = max(0, $threadLimit - count($threadPages));
+        if(count($memberPages) > $memberLimit)
+        {
+            $memberPages = $memberLimit > 0 ? array_slice($memberPages, -$memberLimit) : array();
         }
 
         echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
@@ -137,6 +166,19 @@ class VonSEO_Sitemap
                 'type' => 'events',
                 'page' => $page
             )));
+        }
+
+        foreach($memberPages as $page)
+        {
+            echo $this->sitemapIndexNode($this->url->misc('vonseo_sitemap', array(
+                'type' => 'members',
+                'page' => $page
+            )));
+        }
+
+        if($hasAdditional)
+        {
+            echo $this->sitemapIndexNode($this->url->misc('vonseo_sitemap', array('type' => 'pages')));
         }
 
         echo "</sitemapindex>\n";
@@ -497,12 +539,176 @@ class VonSEO_Sitemap
      */
     protected function threadPages(array $fids, $where, $chunk)
     {
+        return $this->rangePages('threads', 'tid', $where, $chunk, implode(',', $fids));
+    }
+
+    /**
+     * Member profiles are listed only when profile indexing is on and Guests
+     * may view profiles: the same gate as the profile page's own robots tag.
+     *
+     * @return bool
+     */
+    public static function profilesIndexable()
+    {
+        return (bool)VonSEO_Utils::setting('vonseo_profile_index', 0) && VonSEO_Utils::guestCanViewProfiles();
+    }
+
+    /**
+     * Primary groups whose members are never listed or indexed: banned groups
+     * (usergroups.isbannedgroup) and MyBB's Awaiting Activation group (5).
+     *
+     * @return int[]
+     */
+    public static function excludedMemberGroups()
+    {
+        return VonSEO_Utils::unlistedProfileGroups();
+    }
+
+    /**
+     * Listed members: not banned or awaiting activation, and with at least one
+     * post, so empty sign-ups (often spam) stay out of the sitemap.
+     *
+     * @return string
+     */
+    protected function memberWhere()
+    {
+        return 'postnum>0 AND usergroup NOT IN ('.implode(',', array_map('intval', self::excludedMemberGroups())).')';
+    }
+
+    /**
+     * @return int[]
+     */
+    protected function memberPages()
+    {
+        if(!self::profilesIndexable())
+        {
+            return array();
+        }
+        return $this->rangePages('users', 'uid', $this->memberWhere(), $this->chunkSize(), implode(',', self::excludedMemberGroups()));
+    }
+
+    /**
+     * @param int $page
+     * @return void
+     */
+    protected function outputMembers($page)
+    {
+        global $db;
+
+        $chunk = $this->chunkSize();
+        $rows = array();
+        $first = ($page - 1) * $chunk + 1;
+        if(self::profilesIndexable() && $first <= self::MAX_THREAD_ID)
+        {
+            $last = min(self::MAX_THREAD_ID, $page * $chunk);
+            $query = $db->simple_select('users', 'uid,lastpost', $this->memberWhere()." AND uid BETWEEN {$first} AND {$last}",
+                array('order_by' => 'uid', 'order_dir' => 'ASC', 'limit' => $chunk));
+            while($member = $db->fetch_array($query))
+            {
+                $rows[] = $member;
+            }
+        }
+        $this->outputUrlset($rows, function($member) {
+            return array($this->url->profile((int)$member['uid']),
+                !empty($member['lastpost']) ? VonSEO_Utils::isoDate($member['lastpost']) : '');
+        });
+    }
+
+    /**
+     * Validated, de-duplicated additional page URLs from the setting.
+     *
+     * @param VonSEO_Url $url
+     * @param string $raw One URL or board-relative path per line; "#" starts a comment line.
+     * @return array array('urls' => string[], 'ignored' => string[])
+     */
+    public static function additionalPages(VonSEO_Url $url, $raw)
+    {
+        $urls = array();
+        $ignored = array();
+        $lines = preg_split('/\r\n|\r|\n/', (string)$raw);
+        foreach($lines as $line)
+        {
+            $line = trim($line);
+            if($line === '' || $line[0] === '#')
+            {
+                continue;
+            }
+            $resolved = count($urls) < self::MAX_ADDITIONAL_PAGES ? $url->sitemapPage($line) : '';
+            if($resolved === '')
+            {
+                $ignored[] = $line;
+                continue;
+            }
+            $urls[$resolved] = $resolved;
+        }
+        return array('urls' => array_values($urls), 'ignored' => $ignored);
+    }
+
+    /**
+     * @return void
+     */
+    protected function outputAdditionalPages()
+    {
+        $pages = self::additionalPages($this->url, VonSEO_Utils::setting('vonseo_sitemap_pages', ''));
+        $this->outputUrlset($pages['urls'], function($loc) {
+            return array($loc, '');
+        });
+    }
+
+    /**
+     * Shared urlset writer: 404 + noindex when there are no rows.
+     *
+     * @param array $rows
+     * @param callable $node Returns array(loc, lastmod) for one row.
+     * @return void
+     */
+    protected function outputUrlset(array $rows, callable $node)
+    {
+        $GLOBALS['vonseo_sitemap_status'] = 200;
+        if(!$rows)
+        {
+            $GLOBALS['vonseo_sitemap_status'] = 404;
+            if(!headers_sent())
+            {
+                http_response_code(404);
+                header('X-Robots-Tag: noindex, follow', true);
+            }
+        }
+        $this->xmlHeader();
+        echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        echo "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+        foreach($rows as $row)
+        {
+            list($loc, $lastmod) = $node($row);
+            if($loc !== '')
+            {
+                echo $this->urlNode($loc, $lastmod);
+            }
+        }
+        echo "</urlset>\n";
+    }
+
+    /**
+     * Non-empty ID-range pages of a table (threads, users), cached like
+     * threadPages(). The cache key covers the table, the scope and the chunk.
+     *
+     * @param string $table
+     * @param string $idColumn
+     * @param string $where
+     * @param int $chunk
+     * @param string $scope Extra cache-key input (forum IDs, excluded groups).
+     * @return int[]
+     */
+    protected function rangePages($table, $idColumn, $where, $chunk, $scope)
+    {
         global $db, $cache;
 
         $chunk = max(1, (int)$chunk);
         $now = defined('TIME_NOW') ? (int)TIME_NOW : time();
-        $key = 'vonseo_sitemap_pages_'.substr(hash('sha256', implode(',', $fids).'|'.$chunk), 0, 16);
-        $revision = class_exists('VonSEO_Overrides') ? VonSEO_Overrides::revision() : '';
+        // Thread keys keep their 1.1.3+ form so existing caches stay valid.
+        $keyInput = $table === 'threads' ? $scope.'|'.$chunk : $table.'|'.$scope.'|'.$chunk;
+        $key = 'vonseo_sitemap_pages_'.substr(hash('sha256', $keyInput), 0, 16);
+        $revision = $table === 'threads' && class_exists('VonSEO_Overrides') ? VonSEO_Overrides::revision() : '';
         if(is_object($cache) && method_exists($cache, 'read'))
         {
             $cached = $cache->read($key);
@@ -518,7 +724,7 @@ class VonSEO_Sitemap
             }
         }
 
-        $query = $db->simple_select('threads', "FLOOR((tid-1)/{$chunk}) AS bucket", $where, array(
+        $query = $db->simple_select($table, "FLOOR(({$idColumn}-1)/{$chunk}) AS bucket", $where, array(
             'group_by' => 'bucket',
             'order_by' => 'bucket',
             'order_dir' => 'ASC'
