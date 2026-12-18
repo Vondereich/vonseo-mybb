@@ -9,7 +9,7 @@
  * - no core edits
  *
  * @package VonSEO
- * @version 1.1.8
+ * @version 1.2.0
  */
 
 if(!defined('IN_MYBB'))
@@ -554,6 +554,12 @@ function vonseo_run_migrations()
     {
         VonSEO_State::setSchemaVersion(6);
     }
+
+    vonseo_migrate_schema_7();
+    if($version < 7)
+    {
+        VonSEO_State::setSchemaVersion(7);
+    }
 }
 
 /**
@@ -749,6 +755,44 @@ function vonseo_migrate_schema_6()
     if(class_exists('VonSEO_Overrides'))
     {
         VonSEO_Overrides::resetRuntime();
+    }
+}
+
+/**
+ * Add the 404 "ignored" flag and the IndexNow dead-letter timestamp. Both
+ * columns default to the 1.1.x behaviour (not ignored, not failed), so
+ * existing rows keep their meaning. Idempotent: each change is checked first.
+ *
+ * @return void
+ */
+function vonseo_migrate_schema_7()
+{
+    global $db;
+
+    if(!$db->table_exists('vonseo_404_log'))
+    {
+        vonseo_migrate_schema_1();
+    }
+    if(method_exists($db, 'field_exists') && !$db->field_exists('ignored', 'vonseo_404_log'))
+    {
+        $db->write_query("ALTER TABLE ".TABLE_PREFIX."vonseo_404_log ADD ignored TINYINT(1) NOT NULL DEFAULT 0 AFTER last_seen");
+    }
+    if(method_exists($db, 'index_exists') && !$db->index_exists('vonseo_404_log', 'ignored'))
+    {
+        $db->write_query("ALTER TABLE ".TABLE_PREFIX."vonseo_404_log ADD KEY ignored (ignored,hits)");
+    }
+
+    if(!$db->table_exists('vonseo_indexnow_queue'))
+    {
+        vonseo_migrate_schema_2();
+    }
+    if(method_exists($db, 'field_exists') && !$db->field_exists('dead_at', 'vonseo_indexnow_queue'))
+    {
+        $db->write_query("ALTER TABLE ".TABLE_PREFIX."vonseo_indexnow_queue ADD dead_at INT UNSIGNED NOT NULL DEFAULT 0 AFTER retry_not_before");
+    }
+    if(method_exists($db, 'index_exists') && !$db->index_exists('vonseo_indexnow_queue', 'dead_at'))
+    {
+        $db->write_query("ALTER TABLE ".TABLE_PREFIX."vonseo_indexnow_queue ADD KEY dead_at (dead_at)");
     }
 }
 
@@ -977,6 +1021,15 @@ function vonseo_render_page($page)
 
     vonseo_require_core();
 
+    // Fallback for a theme or plugin that renders a thread or forum page
+    // before MyBB's showthread_start/forumdisplay_end hooks: the keyword
+    // redirect has not been checked yet. Only a successful page qualifies,
+    // and output_page() has not sent anything at this point.
+    if(empty($GLOBALS['vonseo_keyword_redirect_checked']) && !VonSEO_Errors::isErrorResponse())
+    {
+        vonseo_keyword_redirect_current();
+    }
+
     $engine = new VonSEO_Core();
     $rendered = $engine->render($page);
     if(VonSEO_Errors::isErrorResponse())
@@ -1034,6 +1087,8 @@ function vonseo_keyword_redirect_current()
     {
         return;
     }
+    // Checked once per request: here or, as a fallback, from pre_output_page.
+    $GLOBALS['vonseo_keyword_redirect_checked'] = true;
 
     $script = VonSEO_Utils::currentScript();
     if($script !== 'showthread.php' && $script !== 'forumdisplay.php')
@@ -1047,11 +1102,19 @@ function vonseo_keyword_redirect_current()
     {
         return;
     }
+    $entityForum = is_array($forum) ? $forum : array();
+    if($script === 'showthread.php' && !$entityForum && !empty($entity['fid']) && function_exists('get_forum'))
+    {
+        // A page printed before showthread.php loads $forum (fallback path).
+        // Read locally; MyBB's own $forum global is left untouched.
+        $loadedForum = get_forum((int)$entity['fid']);
+        $entityForum = is_array($loadedForum) ? $loadedForum : array();
+    }
 
     $keyword = new VonSEO_Keyword();
     $decision = $keyword->redirectDecision($_SERVER['REQUEST_URI'],
         isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET',
-        $script, $entity, is_array($forum) ? $forum : array());
+        $script, $entity, $entityForum);
     vonseo_keyword_send_redirect($decision);
 }
 
