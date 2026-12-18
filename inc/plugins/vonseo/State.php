@@ -12,7 +12,7 @@ class VonSEO_State
 {
     const CACHE_KEY = 'vonseo_state';
     const CACHE_PREFIX = 'vonseo_state_';
-    const SCHEMA_VERSION = 6;
+    const SCHEMA_VERSION = 7;
 
     /** @var array|null */
     protected static $runtime = null;
@@ -129,6 +129,19 @@ class VonSEO_State
         }
     }
 
+    /**
+     * True once the database upgrade to at least this schema has run. Files
+     * can be newer than the database until VonSEO is reactivated, so code
+     * that needs newer columns must check this first.
+     *
+     * @param int $version
+     * @return bool
+     */
+    public static function hasSchema($version)
+    {
+        return self::schemaVersion() >= (int)$version;
+    }
+
     public static function schemaVersion()
     {
         global $db, $cache;
@@ -187,7 +200,8 @@ class VonSEO_State
         $count = 0;
         if(is_object($db) && $db->table_exists('vonseo_404_log'))
         {
-            $query = $db->simple_select('vonseo_404_log', 'COUNT(path_hash) AS total');
+            // Ignored paths (schema 7) are reviewed noise, not open work.
+            $query = $db->simple_select('vonseo_404_log', 'COUNT(path_hash) AS total', self::hasSchema(7) ? 'ignored=0' : '');
             $count = (int)$db->fetch_field($query, 'total');
         }
         self::merge(array('not_found_rows' => $count));
@@ -200,7 +214,8 @@ class VonSEO_State
         $count = 0;
         if(is_object($db) && $db->table_exists('vonseo_indexnow_queue'))
         {
-            $query = $db->simple_select('vonseo_indexnow_queue', 'COUNT(qid) AS total');
+            // Failed (dead-letter, schema 7) rows are no longer waiting to be sent.
+            $query = $db->simple_select('vonseo_indexnow_queue', 'COUNT(qid) AS total', self::hasSchema(7) ? 'dead_at=0' : '');
             $count = (int)$db->fetch_field($query, 'total');
         }
         self::merge(array('indexnow_queue_depth' => $count));

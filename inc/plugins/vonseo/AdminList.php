@@ -19,6 +19,10 @@ class VonSEO_AdminList
     public $state = '';
     /** @var string IndexNow queue event: current or removed. */
     public $event = '';
+    /** @var string 404 rows to show: '' (open paths), ignored or all. */
+    public $show = '';
+    /** @var bool Schema 7 columns (404 ignored flag, IndexNow dead_at) exist. */
+    public $schema7 = false;
     /** @var string */
     public $sort;
     /** @var string */
@@ -43,6 +47,7 @@ class VonSEO_AdminList
             throw new InvalidArgumentException('Unknown VonSEO list.');
         }
         $this->type = $type;
+        $this->schema7 = class_exists('VonSEO_State') && VonSEO_State::hasSchema(7);
         $value = static function(string $key, string $fallback = '') use ($input): string
         {
             return isset($input[$key]) && is_scalar($input[$key]) ? (string)$input[$key] : $fallback;
@@ -52,8 +57,13 @@ class VonSEO_AdminList
         $this->enabled = $type === 'redirects' && in_array($value('enabled'), array('0', '1'), true) ? $value('enabled') : '';
         if($type === 'indexnow')
         {
-            $this->state = in_array($value('state'), array('due', 'retry', 'scheduled'), true) ? $value('state') : '';
+            $states = $this->schema7 ? array('due', 'retry', 'scheduled', 'failed') : array('due', 'retry', 'scheduled');
+            $this->state = in_array($value('state'), $states, true) ? $value('state') : '';
             $this->event = in_array($value('event'), array('current', 'removed'), true) ? $value('event') : '';
+        }
+        if($type === 'notfound' && $this->schema7)
+        {
+            $this->show = in_array($value('show'), array('ignored', 'all'), true) ? $value('show') : '';
         }
         $defaults = array('redirects' => 'newest', 'notfound' => 'hits', 'indexnow' => 'next');
         $default = $defaults[$type];
@@ -100,22 +110,32 @@ class VonSEO_AdminList
         {
             // The worker selects rows with both timestamps due; mirror that split.
             $now = $this->now();
+            // Failed (dead-letter) rows are never due, waiting or scheduled.
+            $live = $this->schema7 ? ' AND dead_at=0' : '';
             if($this->state === 'due')
             {
-                $parts[] = "available_at<={$now} AND retry_not_before<={$now}";
+                $parts[] = "available_at<={$now} AND retry_not_before<={$now}".$live;
             }
             elseif($this->state === 'retry')
             {
-                $parts[] = "retry_not_before>{$now}";
+                $parts[] = "retry_not_before>{$now}".$live;
             }
             elseif($this->state === 'scheduled')
             {
-                $parts[] = "available_at>{$now} AND retry_not_before<={$now}";
+                $parts[] = "available_at>{$now} AND retry_not_before<={$now}".$live;
+            }
+            elseif($this->state === 'failed')
+            {
+                $parts[] = 'dead_at>0';
             }
             if($this->event !== '')
             {
                 $parts[] = "event_type='".($this->event === 'removed' ? 'removed' : 'current')."'";
             }
+        }
+        if($this->type === 'notfound' && $this->schema7 && $this->show !== 'all')
+        {
+            $parts[] = $this->show === 'ignored' ? 'ignored=1' : 'ignored=0';
         }
         if($this->type === 'redirects')
         {
@@ -161,8 +181,10 @@ class VonSEO_AdminList
         $ties = array('redirects' => 'rid', 'notfound' => 'path_hash', 'indexnow' => 'qid');
         $tie = $ties[$this->type];
         $dir = strtoupper($this->direction);
+        // Failed rows have no next attempt: list them after live rows.
+        $first = $this->type === 'indexnow' && $this->schema7 && $this->sort === 'next' ? 'dead_at>0 ASC, ' : '';
         $query = $db->simple_select($table, '*', $where, array(
-            'order_by' => $columns[$this->sort].' '.$dir.', '.$tie,
+            'order_by' => $first.$columns[$this->sort].' '.$dir.', '.$tie,
             'order_dir' => $dir,
             'limit_start' => ($this->page - 1) * $this->perPage,
             'limit' => $this->perPage
@@ -192,6 +214,10 @@ class VonSEO_AdminList
         {
             $params['state'] = $this->state;
             $params['event'] = $this->event;
+        }
+        elseif($this->type === 'notfound' && $this->schema7)
+        {
+            $params['show'] = $this->show;
         }
         return 'index.php?'.http_build_query(array_merge($params, $changes), '', '&', PHP_QUERY_RFC3986);
     }
@@ -224,10 +250,20 @@ class VonSEO_AdminList
         }
         elseif($this->type === 'indexnow')
         {
-            $html .= $this->select('state', 'State', array('' => 'All queued URLs', 'due' => 'Due now',
-                'retry' => 'Waiting to retry', 'scheduled' => 'Scheduled'), $this->state);
+            $stateOptions = array('' => 'All queued URLs', 'due' => 'Due now', 'retry' => 'Waiting to retry', 'scheduled' => 'Scheduled');
+            if($this->schema7)
+            {
+                // The unfiltered list includes Failed rows (listed last).
+                $stateOptions[''] = 'All URLs';
+                $stateOptions['failed'] = 'Failed';
+            }
+            $html .= $this->select('state', 'State', $stateOptions, $this->state);
             $html .= $this->select('event', 'Notification', array('' => 'All notifications', 'current' => 'Updated content',
                 'removed' => 'Removed content'), $this->event);
+        }
+        if($this->type === 'notfound' && $this->schema7)
+        {
+            $html .= $this->select('show', 'Show', array('' => 'Open paths', 'ignored' => 'Ignored paths', 'all' => 'All paths'), $this->show);
         }
         $html .= $this->select('sort', 'Sort by', $this->sorts(), $this->sort)
             .$this->select('direction', 'Order', array('desc' => 'Descending', 'asc' => 'Ascending'), $this->direction)

@@ -12,6 +12,10 @@ class VonSEO_IndexNow
     const THREAD_COOLDOWN = 300;
     const CONFIG_RETRY_DELAY = 300;
     const RATE_LIMIT_RETRY_DELAY = 900;
+    /** Days a failed (dead-letter) URL is kept for review before it is removed. */
+    const DEAD_LETTER_DAYS = 30;
+    /** Failed rows removed per task run at most. */
+    const DEAD_LETTER_BATCH = 1000;
 
     /** @var VonSEO_Url */
     protected $url;
@@ -239,12 +243,25 @@ class VonSEO_IndexNow
             return false;
         }
 
+        // New activity on a failed (dead-letter) thread starts a fresh delivery
+        // with a new attempt budget and this event's schedule, as it did when
+        // exhausted rows were deleted. dead_at is reset last and every IF reads
+        // it first, which is correct both for MySQL's left-to-right assignment
+        // and MariaDB's SIMULTANEOUS_ASSIGNMENT mode.
+        $deadLetters = $this->deadLetters();
+        $availableSql = $deadLetters
+            ? 'available_at=IF(dead_at>0,VALUES(available_at),LEAST(available_at,VALUES(available_at)))'
+            : 'available_at=LEAST(available_at,VALUES(available_at))';
+        $revive = $deadLetters
+            ? ",attempts=IF(dead_at>0,0,attempts),retry_not_before=IF(dead_at>0,0,retry_not_before),"
+              ."last_error=IF(dead_at>0,'',last_error),dead_at=0"
+            : '';
         $db->write_query(
             "INSERT INTO ".TABLE_PREFIX."vonseo_indexnow_queue "
             ."(tid,generation,event_type,url_hash,url,attempts,available_at,retry_not_before,created_at,updated_at,last_error) VALUES ("
             ."{$tid},'".$db->escape_string($generation)."','".$db->escape_string($eventType)."','".$db->escape_string($hash)."','".$db->escape_string($url)."',0,{$availableAt},0,{$now},{$now},'') "
             ."ON DUPLICATE KEY UPDATE generation=VALUES(generation),event_type=VALUES(event_type),url_hash=VALUES(url_hash),url=VALUES(url),"
-            ."available_at=LEAST(available_at,VALUES(available_at)),updated_at=VALUES(updated_at)"
+            .$availableSql.",updated_at=VALUES(updated_at)".$revive
         );
         return true;
     }
@@ -261,8 +278,9 @@ class VonSEO_IndexNow
 
         $result = array(
             'processed' => 0, 'success' => true, 'remaining' => 0,
-            'dropped' => 0, 'status' => 'ready', 'http_status' => 0
+            'dropped' => 0, 'failed' => 0, 'status' => 'ready', 'http_status' => 0
         );
+        $deadLetters = $this->deadLetters();
         if(!$db->table_exists('vonseo_indexnow_queue'))
         {
             return $result;
@@ -294,7 +312,7 @@ class VonSEO_IndexNow
         $query = $db->simple_select(
             'vonseo_indexnow_queue',
             'qid,tid,generation,event_type,url,attempts,retry_not_before',
-            "available_at<='{$now}' AND retry_not_before<='{$now}'",
+            "available_at<='{$now}' AND retry_not_before<='{$now}'".($deadLetters ? " AND dead_at='0'" : ''),
             array('order_by' => 'available_at,qid', 'order_dir' => 'ASC', 'limit' => $limit)
         );
 
@@ -391,6 +409,21 @@ class VonSEO_IndexNow
                 }
                 if($consumeAttempt && $attempts >= self::MAX_ATTEMPTS)
                 {
+                    if($deadLetters)
+                    {
+                        // Keep the URL as failed for review instead of deleting
+                        // it. A newer generation admitted during delivery does
+                        // not match this condition and stays pending.
+                        $db->update_query('vonseo_indexnow_queue', array(
+                            'attempts' => $attempts,
+                            'retry_not_before' => 0,
+                            'dead_at' => $now,
+                            'updated_at' => $now,
+                            'last_error' => $db->escape_string(substr($message, 0, 255))
+                        ), $row['condition']);
+                        ++$result['failed'];
+                        continue;
+                    }
                     $db->delete_query('vonseo_indexnow_queue', $row['condition']);
                     ++$result['dropped'];
                     continue;
@@ -416,7 +449,11 @@ class VonSEO_IndexNow
         if(class_exists('VonSEO_State'))
         {
             $message = $success ? '' : (string)$submission['message'];
-            if(!$success && $result['dropped'] > 0)
+            if(!$success && $result['failed'] > 0)
+            {
+                $message .= ' Retry limit reached for one or more URLs; they are kept as Failed in the IndexNow Queue.';
+            }
+            elseif(!$success && $result['dropped'] > 0)
             {
                 $message .= ' Retry limit reached for one or more URLs.';
             }
@@ -890,5 +927,38 @@ class VonSEO_IndexNow
     protected function now()
     {
         return defined('TIME_NOW') ? (int)TIME_NOW : time();
+    }
+
+    /**
+     * Dead-letter rows need the schema 7 dead_at column. Until VonSEO is
+     * reactivated after an upgrade, exhausted rows are deleted as before.
+     *
+     * @return bool
+     */
+    protected function deadLetters()
+    {
+        return class_exists('VonSEO_State') && VonSEO_State::hasSchema(7);
+    }
+
+    /**
+     * Remove failed rows older than DEAD_LETTER_DAYS in one bounded batch.
+     * Runs from the scheduled task only, also while IndexNow is disabled.
+     *
+     * @return int Rows removed.
+     */
+    public function pruneDeadLetters()
+    {
+        global $db;
+
+        if(!$this->deadLetters() || !$db->table_exists('vonseo_indexnow_queue'))
+        {
+            return 0;
+        }
+        $cutoff = $this->now() - self::DEAD_LETTER_DAYS * 86400;
+        $db->write_query(
+            "DELETE FROM ".TABLE_PREFIX."vonseo_indexnow_queue WHERE dead_at>0 AND dead_at<{$cutoff} "
+            ."ORDER BY dead_at ASC,qid ASC LIMIT ".(int)self::DEAD_LETTER_BATCH
+        );
+        return method_exists($db, 'affected_rows') ? max(0, (int)$db->affected_rows()) : 0;
     }
 }

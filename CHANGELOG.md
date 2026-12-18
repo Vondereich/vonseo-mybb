@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 - 2026-12-17
+
+Monitoring tools. Schema 7: deactivate and reactivate VonSEO once after updating (never uninstall). No new settings; no URL or slug changes.
+
+- Schema 7 adds an `ignored` column to the 404 log and a `dead_at` column to the IndexNow queue, each with an index. Existing rows keep their meaning. The upgrade is idempotent and runs on activation. Until it has run, the Overview reports schema 6 of 7, and 404 Ignore and the IndexNow Failed state are not available yet (failed URLs are removed as in 1.1.8).
+- **404 Monitor: Ignore.** Mark a path you do not intend to fix (for example a bot probe) as ignored. Ignored paths are hidden from the default **Open paths** view and left out of the 404 and Overview counts. Their hits are still recorded, and retention, the 10,000-row cap and Clear still apply. A **Show** filter lists Open, Ignored or All paths, and **Unignore** returns a path to the open list. Ignore and Unignore are protected confirmation POST actions recorded in the admin log. Public 404 requests run the same queries as before.
+- **IndexNow Queue: Failed state.** A URL that reaches the 10-attempt limit is kept as **Failed**, with its last error, instead of being deleted. The task never sends it on its own. New activity on the thread queues it again with a fresh attempt count, as does **Retry now** or the new **Retry all failed** action. Failed URLs are removed 30 days after they failed, by the background task (at most 1,000 per run, also while IndexNow is disabled). They are left out of the queue depth and are listed under **Needs attention** on the Overview.
+- **Keyword redirect fallback.** When a theme or another plugin prints a thread or forum page before MyBB's `showthread_start` or `forumdisplay_end` hook, the keyword redirect for native or outdated URLs (only with keyword URLs on) now runs just before the page is sent. It applies to successful pages only and makes the same decision as the hook.
+- The Overview health table shows whether a **Default Social Image** is set, not set or invalid. When it is not set, the Overview notice links to the setting.
+- Add regression tests for the schema 7 upgrade, the 404 Ignore filter and actions, the IndexNow Failed state before and after the upgrade, Failed URL cleanup, and the new ACP actions in the request matrix.
+
 ## 1.1.8 - 2026-12-15
 
 Sitemap coverage. Schema remains 6; no migration. One new setting.

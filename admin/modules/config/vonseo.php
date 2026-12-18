@@ -18,6 +18,9 @@ else
 // The Overview's crawler-file check needs this even when the core loader is absent.
 require_once MYBB_ROOT.'inc/plugins/vonseo/Robots.php';
 require_once MYBB_ROOT.'inc/plugins/vonseo/Sitemap.php';
+// Schema 7 checks and dead-letter limits are shown on several ACP pages.
+require_once MYBB_ROOT.'inc/plugins/vonseo/State.php';
+require_once MYBB_ROOT.'inc/plugins/vonseo/IndexNow.php';
 
 /** @var Page $page */
 /** @var MyBB $mybb */
@@ -83,6 +86,7 @@ $vonseoAdminCss = <<<'CSS'
 .vs-page a.button:focus-visible,.vs-button-link:focus-visible{outline:2px solid #2f5fa5;outline-offset:2px}
 .vs-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 20px}
 .vs-summary.vs-three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.vs-summary.vs-five{grid-template-columns:repeat(5,minmax(0,1fr))}
 .vs-summary-card{min-width:0;padding:15px 17px;background:#fff;border:1px solid #d9dee7;border-top:3px solid #8b9ab0}
 .vs-summary-card strong{display:block;overflow:hidden;color:#202833;font-size:22px;line-height:1.15;text-overflow:ellipsis;white-space:nowrap}
 .vs-summary-card span{display:block;margin-top:5px;color:#697386;font-size:11px;letter-spacing:.02em}
@@ -157,7 +161,7 @@ $vonseoAdminCss = <<<'CSS'
 .vs-endpoint{font-family:Consolas,"Liberation Mono",monospace;font-size:11px;overflow-wrap:anywhere}
 .vs-button-link{display:inline-block;padding:5px 9px;border:1px solid #cbd2dc;background:#fff;color:#405574;font-weight:600;text-decoration:none}
 .vs-button-link:hover{border-color:#9facc0;background:#f5f7fa;color:#273b59;text-decoration:none}
-@media(max-width:900px){.vs-summary,.vs-summary.vs-three{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:900px){.vs-summary,.vs-summary.vs-three,.vs-summary.vs-five{grid-template-columns:repeat(2,minmax(0,1fr))}.vs-summary.vs-five .vs-summary-card:last-child{grid-column:1/-1}}
 @media(max-width:1100px){
 .nav_tabs>ul{display:flex;flex-wrap:wrap;height:auto}
 .nav_tabs>ul>li{float:none}
@@ -206,7 +210,10 @@ $vonseoAdminCss = <<<'CSS'
 @media(max-width:680px){#page{display:flex;flex-direction:column}#content{margin-left:0;padding:10px;min-width:0}#left_menu{float:none;width:100%;order:1}#left_menu ul.menu{display:flex;flex-wrap:wrap;gap:4px 12px}#left_menu ul.menu li{flex:1 1 140px}}
 @media(max-width:680px){.vs-seo-pane input[type=text],.vs-seo-pane textarea,.vs-seo-pane select{min-height:44px}.vs-seo-pane button{max-width:100%}}
 @media(max-width:680px){.vs-table-site-details table,.vs-table-site-details tbody,.vs-table-site-details tbody tr{display:block;width:100%;box-sizing:border-box}.vs-table-site-details thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}.vs-table-site-details tbody td{display:block;width:auto!important;box-sizing:border-box;padding:8px 10px}.vs-table-site-details input[type=text],.vs-table-site-details textarea{min-height:44px}.vs-table-site-details .title{overflow-wrap:anywhere}}
-@media(max-width:420px){.vs-summary,.vs-summary.vs-three{grid-template-columns:1fr}.vs-setup-head{align-items:flex-start;flex-direction:column}.vs-table-cards tbody td{grid-template-columns:minmax(85px,34%) minmax(0,1fr)}}
+/* The health table's fixed 190px/130px/100px columns leave no room for the
+   description or URL on phone-width screens; share the width instead. */
+@media(max-width:680px){.vs-table-health th:nth-child(1){width:32%!important}.vs-table-health th:nth-child(2){width:28%!important}.vs-table-endpoints th:nth-child(1){width:30%!important}.vs-table-endpoints th:nth-child(3){width:24%!important}.vs-table-health .vs-status{white-space:normal}}
+@media(max-width:420px){.vs-summary,.vs-summary.vs-three,.vs-summary.vs-five{grid-template-columns:1fr}.vs-setup-head{align-items:flex-start;flex-direction:column}.vs-table-cards tbody td{grid-template-columns:minmax(85px,34%) minmax(0,1fr)}}
 </style>
 CSS;
 
@@ -640,7 +647,46 @@ if($action === 'notfound_clear_all')
         admin_redirect('index.php?module=config-vonseo&action=notfound');
     }
 
-    $page->output_confirm_action('index.php?module=config-vonseo&action=notfound_clear_all', 'Clear all VonSEO 404 monitor entries?');
+    $page->output_confirm_action('index.php?module=config-vonseo&action=notfound_clear_all', 'Clear all VonSEO 404 monitor entries, including ignored paths?');
+}
+
+if(in_array($action, array('notfound_ignore', 'notfound_unignore'), true))
+{
+    $hash = $mybb->get_input('hash');
+    $ignore = $action === 'notfound_ignore';
+    if($hash === '' || !preg_match('/^[a-f0-9]{64}$/', $hash))
+    {
+        admin_redirect('index.php?module=config-vonseo&action=notfound');
+    }
+    if(!class_exists('VonSEO_State') || !VonSEO_State::hasSchema(7) || !$db->table_exists('vonseo_404_log'))
+    {
+        flash_message('Ignoring 404 paths needs the VonSEO database upgrade. Deactivate and activate VonSEO once (do not uninstall).', 'error');
+        admin_redirect('index.php?module=config-vonseo&action=notfound');
+    }
+
+    vonseo_admin_confirm_declined('index.php?module=config-vonseo&action=notfound');
+    if($mybb->request_method === 'post')
+    {
+        verify_post_check($mybb->get_input('my_post_key'));
+        $escapedHash = $db->escape_string($hash);
+        $existsQuery = $db->simple_select('vonseo_404_log', 'path_hash', "path_hash='{$escapedHash}'", array('limit' => 1));
+        if((string)$db->fetch_field($existsQuery, 'path_hash') !== $hash)
+        {
+            flash_message('That 404 entry is no longer available. It may have been cleared or removed by retention.', 'error');
+            admin_redirect('index.php?module=config-vonseo&action=notfound');
+        }
+        $db->update_query('vonseo_404_log', array('ignored' => $ignore ? 1 : 0), "path_hash='{$escapedHash}'");
+        VonSEO_State::refresh404Count();
+        log_admin_action($ignore ? 'vonseo_404_ignore' : 'vonseo_404_unignore', $hash);
+        flash_message($ignore
+            ? 'The path is ignored. It is hidden from the open list and Overview counts; its hits are still recorded.'
+            : 'The path is back in the open list.', 'success');
+        admin_redirect('index.php?module=config-vonseo&action=notfound'.($ignore ? '' : '&show=ignored'));
+    }
+
+    $page->output_confirm_action('index.php?module=config-vonseo&action='.$action.'&hash='.$hash, $ignore
+        ? 'Ignore this 404 path? It is hidden from the open list and Overview counts. Its hits are still recorded, retention and Clear still apply, and you can return it to the open list later.'
+        : 'Return this 404 path to the open list?');
 }
 
 if(in_array($action, array('indexnow_retry', 'indexnow_remove'), true))
@@ -662,13 +708,24 @@ if(in_array($action, array('indexnow_retry', 'indexnow_remove'), true))
         verify_post_check($mybb->get_input('my_post_key'));
         // The task may have sent, dropped or replaced this generation since the
         // page loaded. Report that instead of a success that changed nothing.
-        $queueQuery = $db->simple_select('vonseo_indexnow_queue', 'qid', $queueCondition, array('limit' => 1));
-        if((int)$db->fetch_field($queueQuery, 'qid') !== $qid)
+        $deadLetterReady = class_exists('VonSEO_State') && VonSEO_State::hasSchema(7);
+        $queueQuery = $db->simple_select('vonseo_indexnow_queue', $deadLetterReady ? 'qid,dead_at' : 'qid', $queueCondition, array('limit' => 1));
+        $queueRow = $db->fetch_array($queueQuery);
+        if(!is_array($queueRow) || (int)$queueRow['qid'] !== $qid)
         {
             flash_message('That IndexNow queue entry is no longer available. It may have been sent, removed or replaced by newer activity.', 'error');
             admin_redirect('index.php?module=config-vonseo&action=indexnow');
         }
-        if($action === 'indexnow_retry')
+        if($action === 'indexnow_retry' && $deadLetterReady && (int)$queueRow['dead_at'] > 0)
+        {
+            // A failed URL gets a fresh attempt budget, like new activity would.
+            $db->update_query('vonseo_indexnow_queue', array('available_at' => (int)TIME_NOW, 'retry_not_before' => 0,
+                'attempts' => 0, 'dead_at' => 0, 'last_error' => '', 'updated_at' => (int)TIME_NOW), $queueCondition);
+            VonSEO_State::refreshQueueDepth();
+            log_admin_action('vonseo_indexnow_retry', $qid);
+            flash_message('The failed URL is queued again with a fresh attempt count. The next IndexNow task run will re-check that it is still public before sending it.', 'success');
+        }
+        elseif($action === 'indexnow_retry')
         {
             // Attempts are kept, so the worker's retry limit still applies.
             $db->update_query('vonseo_indexnow_queue', array('available_at' => (int)TIME_NOW,
@@ -691,8 +748,30 @@ if(in_array($action, array('indexnow_retry', 'indexnow_remove'), true))
 
     $confirmUrl = 'index.php?module=config-vonseo&action='.$action.'&qid='.$qid.'&generation='.$generation;
     $page->output_confirm_action($confirmUrl, $action === 'indexnow_retry'
-        ? 'Make this queued IndexNow URL due now? Its attempt count is kept.'
+        ? 'Make this queued IndexNow URL due now? A waiting URL keeps its attempt count; a failed URL starts again with a fresh count.'
         : 'Remove this URL from the IndexNow queue? It will not be sent unless new activity queues it again.');
+}
+
+if($action === 'indexnow_retry_failed')
+{
+    vonseo_admin_confirm_declined('index.php?module=config-vonseo&action=indexnow');
+    if(!class_exists('VonSEO_State') || !VonSEO_State::hasSchema(7) || !$db->table_exists('vonseo_indexnow_queue'))
+    {
+        admin_redirect('index.php?module=config-vonseo&action=indexnow');
+    }
+    if($mybb->request_method === 'post')
+    {
+        verify_post_check($mybb->get_input('my_post_key'));
+        $db->update_query('vonseo_indexnow_queue', array('available_at' => (int)TIME_NOW, 'retry_not_before' => 0,
+            'attempts' => 0, 'dead_at' => 0, 'last_error' => '', 'updated_at' => (int)TIME_NOW), "dead_at>'0'");
+        VonSEO_State::refreshQueueDepth();
+        log_admin_action('vonseo_indexnow_retry_failed');
+        flash_message('Failed URLs are queued again with a fresh attempt count. The task still sends at most 25 URLs per run and re-checks that each thread is public.', 'success');
+        admin_redirect('index.php?module=config-vonseo&action=indexnow');
+    }
+
+    $page->output_confirm_action('index.php?module=config-vonseo&action=indexnow_retry_failed',
+        'Queue every failed URL again with a fresh attempt count? Use this after fixing the cause, for example a key or server problem.');
 }
 
 if($action === 'indexnow_retry_all')
@@ -968,13 +1047,21 @@ if($action === 'notfound')
     $notFoundCount = 0;
     $notFoundHits = 0;
     $topPathHits = 0;
+    $ignoredCount = 0;
+    $allNotFoundCount = 0;
+    $ignoreReady = $list->schema7;
     if($db->table_exists('vonseo_404_log'))
     {
-        $summaryQuery = $db->simple_select('vonseo_404_log', 'COUNT(path_hash) AS total, SUM(hits) AS hits, MAX(hits) AS top_hits');
+        // Summary cards describe open paths; ignored paths are counted apart.
+        $summaryQuery = $db->simple_select('vonseo_404_log', $ignoreReady
+            ? 'COUNT(path_hash) AS all_total, SUM(ignored=0) AS total, SUM(IF(ignored=0,hits,0)) AS hits, MAX(IF(ignored=0,hits,0)) AS top_hits, SUM(ignored=1) AS ignored_total'
+            : 'COUNT(path_hash) AS all_total, COUNT(path_hash) AS total, SUM(hits) AS hits, MAX(hits) AS top_hits');
         $summary = $db->fetch_array($summaryQuery);
         $notFoundCount = (int)$summary['total'];
         $notFoundHits = (int)$summary['hits'];
         $topPathHits = (int)$summary['top_hits'];
+        $ignoredCount = isset($summary['ignored_total']) ? (int)$summary['ignored_total'] : 0;
+        $allNotFoundCount = (int)$summary['all_total'];
     }
 
     $page->output_header('VonSEO - 404 Monitor');
@@ -984,8 +1071,8 @@ if($action === 'notfound')
     echo '<div class="vs-page">';
     echo '<div class="vs-page-header">';
     echo '<div><span class="vs-eyebrow">URL maintenance</span><h2>404 monitor</h2>';
-    echo '<p>Find recurring missing paths, create a redirect when a replacement exists, or clear entries you have reviewed.</p></div>';
-    if($notFoundCount > 0)
+    echo '<p>Find recurring missing paths, create a redirect when a replacement exists, ignore noise you have reviewed, or clear entries.</p></div>';
+    if($allNotFoundCount > 0)
     {
         echo '<div class="vs-actions"><a class="button vs-danger" href="index.php?module=config-vonseo&amp;action=notfound_clear_all">Clear all entries</a></div>';
     }
@@ -994,11 +1081,19 @@ if($action === 'notfound')
     {
         echo '<div class="vs-notice is-warning">404 monitoring is currently disabled in VonSEO settings. New missing paths will not be logged until the SEO engine and 404 monitor are enabled.</div>';
     }
-    echo '<div class="vs-summary vs-three">';
-    echo '<div class="vs-summary-card"><strong>'.my_number_format($notFoundCount).'</strong><span>Unique missing paths</span></div>';
+    echo '<div class="vs-summary'.($ignoreReady ? '' : ' vs-three').'">';
+    echo '<div class="vs-summary-card"><strong>'.my_number_format($notFoundCount).'</strong><span>'.($ignoreReady ? 'Open missing paths' : 'Unique missing paths').'</span></div>';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($notFoundHits).'</strong><span>Total 404 hits</span></div>';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($topPathHits).'</strong><span>Hits on top path</span></div>';
+    if($ignoreReady)
+    {
+        echo '<div class="vs-summary-card"><strong>'.my_number_format($ignoredCount).'</strong><span>Ignored paths</span></div>';
+    }
     echo '</div>';
+    if(!$ignoreReady)
+    {
+        echo '<div class="vs-notice">Ignoring reviewed 404 paths is available after VonSEO is deactivated and activated once (no data is removed).</div>';
+    }
     echo '<div class="vs-notice">Only missing URL paths, route-specific public identifiers and aggregate counts are stored. Unknown, tracking and secret-bearing query fields are discarded; visitor IP addresses are not recorded.</div>';
 
     $retentionLink = '';
@@ -1058,14 +1153,21 @@ if($action === 'notfound')
     foreach($listRows as $row)
     {
         $path = htmlspecialchars_uni($row['path']);
-        $table->construct_cell('<span class="vs-code">'.$path.'</span>');
+        $rowIgnored = $ignoreReady && !empty($row['ignored']);
+        $table->construct_cell('<span class="vs-code">'.$path.'</span>'.($rowIgnored ? '<br /><span class="vs-subtle">Ignored</span>' : ''));
         $table->construct_cell(my_number_format($row['hits']), array('class' => 'align_center'));
         $table->construct_cell(my_date('relative', $row['first_seen']), array('class' => 'align_center'));
         $table->construct_cell(my_date('relative', $row['last_seen']), array('class' => 'align_center'));
         $create = strpos((string)$row['path'], 'REDACTED') === false
             ? '<a href="index.php?module=config-vonseo&amp;action=redirect_add&amp;source='.urlencode($row['path']).'">Create redirect</a>'
             : '<span title="Legacy redacted rows cannot form a safe redirect source.">Legacy row</span>';
-        $controls = '<span class="vs-row-actions">'.$create
+        $ignoreControl = '';
+        if($ignoreReady)
+        {
+            $ignoreControl = '<a href="index.php?module=config-vonseo&amp;action='.($rowIgnored ? 'notfound_unignore' : 'notfound_ignore')
+                .'&amp;hash='.htmlspecialchars_uni($row['path_hash']).'">'.($rowIgnored ? 'Unignore' : 'Ignore').'</a>';
+        }
+        $controls = '<span class="vs-row-actions">'.$create.$ignoreControl
             .'<a class="vs-delete" href="index.php?module=config-vonseo&amp;action=notfound_clear&amp;hash='.htmlspecialchars_uni($row['path_hash']).'">Clear</a></span>';
         $table->construct_cell($controls, array('class' => 'align_center'));
         $table->construct_row();
@@ -1073,8 +1175,8 @@ if($action === 'notfound')
 
     if($table->num_rows() === 0)
     {
-        $empty = $notFoundCount > 0
-            ? 'No missing URLs match this search. Try another URL or reset the filters.'
+        $empty = $allNotFoundCount > 0
+            ? 'No missing URLs match these filters. Try another URL, another Show option, or reset the filters.'
             : 'No missing URLs recorded. New 404 paths will appear here when VonSEO and monitoring are enabled.';
         $table->construct_cell('<div class="vs-empty">'.$empty.'</div>', array('colspan' => 5));
         $table->construct_row();
@@ -1094,12 +1196,16 @@ if($action === 'indexnow')
     $list = new VonSEO_AdminList('indexnow', $mybb->input);
     $listRows = $list->rows();
     $queueNow = (int)TIME_NOW;
-    $queueSummary = array('total' => 0, 'due' => 0, 'retry' => 0, 'removed' => 0);
+    $queueSummary = array('total' => 0, 'due' => 0, 'retry' => 0, 'removed' => 0, 'failed' => 0);
+    $deadLetterReady = $list->schema7;
     if($db->table_exists('vonseo_indexnow_queue'))
     {
-        $summaryQuery = $db->simple_select('vonseo_indexnow_queue',
-            "COUNT(qid) AS total, SUM(available_at<={$queueNow} AND retry_not_before<={$queueNow}) AS due, "
-            ."SUM(retry_not_before>{$queueNow}) AS retry, SUM(event_type='removed') AS removed");
+        // Failed (dead-letter) rows are counted apart from the live queue.
+        $summaryQuery = $db->simple_select('vonseo_indexnow_queue', $deadLetterReady
+            ? "SUM(dead_at=0) AS total, SUM(dead_at=0 AND available_at<={$queueNow} AND retry_not_before<={$queueNow}) AS due, "
+              ."SUM(dead_at=0 AND retry_not_before>{$queueNow}) AS retry, SUM(dead_at=0 AND event_type='removed') AS removed, SUM(dead_at>0) AS failed"
+            : "COUNT(qid) AS total, SUM(available_at<={$queueNow} AND retry_not_before<={$queueNow}) AS due, "
+              ."SUM(retry_not_before>{$queueNow}) AS retry, SUM(event_type='removed') AS removed");
         $summaryRow = $db->fetch_array($summaryQuery);
         foreach($queueSummary as $summaryKey => $unused)
         {
@@ -1115,23 +1221,46 @@ if($action === 'indexnow')
     echo '<div class="vs-page-header">';
     echo '<div><span class="vs-eyebrow">Crawler notifications</span><h2>IndexNow queue</h2>';
     echo '<p>URLs waiting for the background IndexNow task. Each run sends at most 25 due URLs and re-checks that every thread is still public first.</p></div>';
-    if($queueSummary['retry'] > 0)
+    if($queueSummary['retry'] > 0 || $queueSummary['failed'] > 0)
     {
-        echo '<div class="vs-actions"><a class="button" href="index.php?module=config-vonseo&amp;action=indexnow_retry_all">Retry all waiting</a></div>';
+        echo '<div class="vs-actions">';
+        if($queueSummary['retry'] > 0)
+        {
+            echo '<a class="button" href="index.php?module=config-vonseo&amp;action=indexnow_retry_all">Retry all waiting</a>';
+        }
+        if($queueSummary['failed'] > 0)
+        {
+            echo '<a class="button" href="index.php?module=config-vonseo&amp;action=indexnow_retry_failed">Retry all failed</a>';
+        }
+        echo '</div>';
     }
     echo '</div>';
     if(empty($mybb->settings['vonseo_enabled']) || empty($mybb->settings['vonseo_indexnow_enabled']))
     {
         echo '<div class="vs-notice is-warning">IndexNow is disabled in VonSEO settings. Queued URLs are kept, but nothing is sent until the SEO engine and IndexNow are enabled.</div>';
     }
-    echo '<div class="vs-summary">';
+    echo '<div class="vs-summary'.($deadLetterReady ? ' vs-five' : '').'">';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($queueSummary['total']).'</strong><span>Queued URLs</span></div>';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($queueSummary['due']).'</strong><span>Due now</span></div>';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($queueSummary['retry']).'</strong><span>Waiting to retry</span></div>';
     echo '<div class="vs-summary-card"><strong>'.my_number_format($queueSummary['removed']).'</strong><span>Removal notices</span></div>';
+    if($deadLetterReady)
+    {
+        echo '<div class="vs-summary-card"><strong>'.my_number_format($queueSummary['failed']).'</strong><span>Failed</span></div>';
+    }
     echo '</div>';
-    echo '<div class="vs-notice">Retry now keeps the attempt count; a URL is dropped after '.(class_exists('VonSEO_IndexNow') ? (int)VonSEO_IndexNow::MAX_ATTEMPTS : 10)
-        .' failed attempts. Removing an entry does not stop the thread from being queued again by new activity. Delivery does not guarantee indexing.</div>';
+    $maxAttempts = class_exists('VonSEO_IndexNow') ? (int)VonSEO_IndexNow::MAX_ATTEMPTS : 10;
+    if($deadLetterReady)
+    {
+        echo '<div class="vs-notice">Retry now keeps the attempt count of a waiting URL. After '.$maxAttempts.' failed attempts a URL is kept as <strong>Failed</strong> for '
+            .(int)VonSEO_IndexNow::DEAD_LETTER_DAYS.' days so you can retry or remove it, then removed by the background task. New activity on the thread queues it again with a fresh count. '
+            .'Removing an entry does not stop the thread from being queued again by new activity. Delivery does not guarantee indexing.</div>';
+    }
+    else
+    {
+        echo '<div class="vs-notice">Retry now keeps the attempt count; a URL is dropped after '.$maxAttempts
+            .' failed attempts. Removing an entry does not stop the thread from being queued again by new activity. Delivery does not guarantee indexing.</div>';
+    }
 
     echo $list->filters();
     $table = new Table;
@@ -1167,7 +1296,12 @@ if($action === 'indexnow')
     {
         $availableAt = (int)$row['available_at'];
         $retryAt = (int)$row['retry_not_before'];
-        if($retryAt > $queueNow)
+        $deadAt = $deadLetterReady && isset($row['dead_at']) ? (int)$row['dead_at'] : 0;
+        if($deadAt > 0)
+        {
+            $state = '<span class="vs-status is-warn">Failed</span><br /><span class="vs-subtle">Gave up '.my_date('relative', $deadAt).'</span>';
+        }
+        elseif($retryAt > $queueNow)
         {
             $state = '<span class="vs-status is-warn">Waiting to retry</span><br /><span class="vs-subtle">'.my_date('relative', $retryAt).'</span>';
         }
@@ -1287,16 +1421,26 @@ if($db->table_exists('vonseo_redirects'))
     $redirectCount = (int)$db->fetch_field($query, 'total');
     $enabledRedirectCountOverview = (int)$db->fetch_field($query, 'enabled');
 }
+$overviewSchema7 = class_exists('VonSEO_State') && VonSEO_State::hasSchema(7);
+$indexNowFailedCount = 0;
 if($db->table_exists('vonseo_404_log'))
 {
-    $query = $db->simple_select('vonseo_404_log', 'COUNT(path_hash) AS total, SUM(hits) AS hits');
-    $notFoundCount = (int)$db->fetch_field($query, 'total');
-    $notFoundHits = (int)$db->fetch_field($query, 'hits');
+    // Ignored paths (schema 7) are reviewed noise and are not counted here.
+    $query = $db->simple_select('vonseo_404_log', $overviewSchema7
+        ? 'SUM(ignored=0) AS total, SUM(IF(ignored=0,hits,0)) AS hits'
+        : 'COUNT(path_hash) AS total, SUM(hits) AS hits');
+    $notFoundRow = $db->fetch_array($query);
+    $notFoundCount = is_array($notFoundRow) ? (int)$notFoundRow['total'] : 0;
+    $notFoundHits = is_array($notFoundRow) ? (int)$notFoundRow['hits'] : 0;
 }
 if($db->table_exists('vonseo_indexnow_queue'))
 {
-    $query = $db->simple_select('vonseo_indexnow_queue', 'COUNT(qid) AS total');
-    $indexNowQueueCount = (int)$db->fetch_field($query, 'total');
+    $query = $db->simple_select('vonseo_indexnow_queue', $overviewSchema7
+        ? 'SUM(dead_at=0) AS total, SUM(dead_at>0) AS failed'
+        : 'COUNT(qid) AS total');
+    $queueRow = $db->fetch_array($query);
+    $indexNowQueueCount = is_array($queueRow) ? (int)$queueRow['total'] : 0;
+    $indexNowFailedCount = is_array($queueRow) && isset($queueRow['failed']) ? (int)$queueRow['failed'] : 0;
 }
 
 $operationalState = class_exists('VonSEO_State') ? VonSEO_State::merge(array(
@@ -1476,7 +1620,8 @@ $attention = array();
 $configuredImage = trim((string)VonSEO_Utils::setting('vonseo_default_image', ''));
 if($configuredImage === '')
 {
-    echo '<div class="vs-notice"><strong>Social image: optional.</strong> No default image is configured. Text-only previews are valid; add a public image in Advanced settings if you want an image fallback.</div>';
+    echo '<div class="vs-notice"><strong>Social image: optional.</strong> No default image is configured, so pages without their own image share as text-only previews on Facebook, X, Discord and similar sites. That is valid; add a public image (about 1200 x 630 pixels) if you want a picture on every share.'
+        .($gid > 0 ? ' <a href="index.php?module=config-settings&amp;action=change&amp;gid='.$gid.'#row_setting_vonseo_default_image">Set Default Social Image</a>' : '').'</div>';
 }
 elseif((new VonSEO_Url())->image($configuredImage) === '')
 {
@@ -1489,6 +1634,12 @@ if($schemaVersion !== VonSEO_State::SCHEMA_VERSION)
 if($indexNowEnabled && $indexNowWorkerStatus !== 'ready' && $lastIndexNowError !== '')
 {
     $attention[] = $lastIndexNowError.' Queued URLs remain stored.';
+}
+if($indexNowFailedCount > 0)
+{
+    $attention[] = my_number_format($indexNowFailedCount).' IndexNow URL'.($indexNowFailedCount === 1 ? '' : 's')
+        .' reached the retry limit and '.($indexNowFailedCount === 1 ? 'is' : 'are').' kept as Failed. Review the IndexNow Queue tab to retry or remove '
+        .($indexNowFailedCount === 1 ? 'it' : 'them').'; failed URLs are removed after '.(int)VonSEO_IndexNow::DEAD_LETTER_DAYS.' days.';
 }
 if(!empty($attention))
 {
@@ -1671,6 +1822,16 @@ if(trim($additionalSitemapRaw) !== '')
     $health->construct_cell(htmlspecialchars_uni($detail));
     $health->construct_row();
 }
+$socialImageValid = $configuredImage !== '' && (new VonSEO_Url())->image($configuredImage) !== '';
+$health->construct_cell('<strong>Default social image</strong>');
+$health->construct_cell('<span class="vs-status '.($socialImageValid ? 'is-on' : ($configuredImage === '' ? 'is-neutral' : 'is-warn')).'">'
+    .($socialImageValid ? 'Configured' : ($configuredImage === '' ? 'Not set' : 'Invalid')).'</span>', array('class' => 'align_center'));
+$health->construct_cell($socialImageValid
+    ? 'Used for og:image and twitter:image when a page has no image of its own. VonSEO does not fetch or check the image.'
+    : ($configuredImage === ''
+        ? 'Optional. Pages without their own image share as text-only previews.'
+        : 'Ignored: use a safe HTTP(S) or board-relative image URL.'));
+$health->construct_row();
 $health->construct_cell('<strong>MyBB URL format</strong>');
 $health->construct_cell('<span class="vs-status '.($mybbSeoUrls ? 'is-on' : '').'">'.($mybbSeoUrls ? 'Friendly' : 'PHP / query').'</span>', array('class' => 'align_center'));
 $health->construct_cell($mybbSeoUrls
@@ -1699,7 +1860,8 @@ $health->construct_cell($schemaVersion === VonSEO_State::SCHEMA_VERSION
 $health->construct_row();
 $health->construct_cell('<strong>IndexNow queue</strong>');
 $health->construct_cell('<span class="vs-status '.$indexNowStatusClass.'">'.htmlspecialchars_uni($indexNowStatusLabel).'</span>', array('class' => 'align_center'));
-$indexNowDetail = my_number_format($indexNowQueueCount).' waiting. ';
+$indexNowDetail = my_number_format($indexNowQueueCount).' waiting'
+    .($indexNowFailedCount > 0 ? ', '.my_number_format($indexNowFailedCount).' failed' : '').'. ';
 if($lastIndexNowSuccess > 0)
 {
     $indexNowDetail .= 'Last success: '.my_date('relative', $lastIndexNowSuccess).'. ';
