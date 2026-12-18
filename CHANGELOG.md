@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - 2026-12-17
+## 1.2.0 - 2026-12-18
 
 Monitoring tools. Schema 7: deactivate and reactivate VonSEO once after updating (never uninstall). No new settings; no URL or slug changes.
 
